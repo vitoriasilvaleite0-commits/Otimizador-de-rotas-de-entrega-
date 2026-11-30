@@ -74,6 +74,29 @@ class GraphServiceTest {
     assertEquals(List.of("ORIGIN","CLIENT"),new DijkstraService()
         .solve(AdjacencyMatrix.from(connected),"ORIGIN","CLIENT").path());
   }
+  @Test void customerAtTheStoreAddressIsRejectedInsteadOfRoutingThroughAPoint(){
+    AppProperties properties=props();
+    RoutingService routing=new RoutingService(properties,new ObjectMapper()){
+      @Override public RouteTableData distanceTable(List<Point> points){
+        double[][] values=new double[points.size()][points.size()];
+        for(int i=0;i<values.length;i++)for(int j=0;j<values.length;j++)values[i][j]=i==j?0:3;
+        values[1][0]=0;values[0][1]=0; // pelas ruas, loja e cliente caem no mesmo ponto
+        return new RouteTableData(values,false);
+      }
+    };
+    GraphService service=new GraphService(new ObjectMapper(),routing,properties);
+    Point origin=new Point("ORIGIN","Origem","End",-23.65,-46.65,PointType.STORE);
+    List<Point> points=new java.util.ArrayList<>();points.add(origin);
+    for(int index=0;index<8;index++)points.add(new Point("P"+index,"P"+index,"Rua",-23.651-index*.002,-46.65+(index%2==0?.001:-.001),PointType.INTERMEDIATE));
+    java.time.Instant now=java.time.Instant.now();
+    GeneratedGraphSnapshot snapshot=new GeneratedGraphSnapshot("same",new Graph(points,List.of()),origin,20,List.of(),now,now.plusSeconds(60),false,false,"OSRM_RADIAL_DYNAMIC");
+    ApiException exact=assertThrows(ApiException.class,()->service.connectCustomer(snapshot,new Point("CLIENT","Cliente","End",-23.65,-46.65,PointType.CUSTOMER)));
+    assertEquals("SAME_PLACE_AS_STORE",exact.code());
+    ApiException snapped=assertThrows(ApiException.class,()->service.connectCustomer(snapshot,new Point("CLIENT","Cliente","End",-23.6503,-46.65,PointType.CUSTOMER)));
+    assertEquals("SAME_PLACE_AS_STORE",snapped.code());
+    ApiException fixed=assertThrows(ApiException.class,()->service().connectCustomer(new Point("CLIENT","Cliente","End",-23.61562,-46.63918,PointType.CUSTOMER)));
+    assertEquals("SAME_PLACE_AS_STORE",fixed.code());
+  }
   private Point point(Graph graph,String id){return graph.points().stream().filter(p->p.id().equals(id)).findFirst().orElseThrow();}
   private double distance(AdjacencyMatrix matrix,List<String> path){double total=0;for(int i=0;i<path.size()-1;i++)total+=matrix.get(path.get(i),path.get(i+1));return total;}
 }
