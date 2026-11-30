@@ -10,6 +10,8 @@ public class GraphService {
   private static final double MAX_CUSTOMER_PATH_RATIO = 1.35;
   private static final double MAX_PREFERRED_INTERMEDIATE_RATIO = 1.15;
   private static final double MIN_BEARING_SEPARATION_DEGREES = 25;
+  // Cliente a menos de 20 m da loja é o mesmo endereço: não há entrega a calcular.
+  private static final double SAME_PLACE_KM = 0.02;
   private final Graph base;private final RoutingService routing;private final AppProperties props;private final DemoData demo;
   public GraphService(ObjectMapper mapper,RoutingService routing,AppProperties props){this.routing=routing;this.props=props;try{ConfigFile f=mapper.readValue(new ClassPathResource("data/graph.json").getInputStream(),ConfigFile.class);List<Point> pts=new ArrayList<>();pts.add(new Point(props.store().id(),props.store().name(),props.store().address(),props.store().latitude(),props.store().longitude(),PointType.STORE));for(NodeConfig n:f.points)pts.add(new Point(n.id,n.name,n.address,n.latitude,n.longitude,PointType.INTERMEDIATE));List<Edge> es=new ArrayList<>();for(NodeConfig n:f.points)for(LinkConfig l:n.links)es.add(new Edge(n.id,l.to,l.fallbackKm,true,List.of()));for(LinkConfig l:f.storeLinks)es.add(new Edge(props.store().id(),l.to,l.fallbackKm,true,List.of()));base=new Graph(pts,es);demo=f.demoCustomer;}catch(IOException|RuntimeException e){throw new IllegalStateException("Arquivo graph.json ausente ou inválido",e);}}
   public Graph baseGraph(){return base;}
@@ -28,6 +30,8 @@ public class GraphService {
   }
   private Graph connectCustomer(Graph source,Point customer,boolean allowDemo,boolean forceLocal){
     if(customer.type()!=PointType.CUSTOMER)throw new IllegalArgumentException("Ponto deve ser cliente");
+    Point origin=source.points().getFirst();
+    if(haversine(origin,customer)<SAME_PLACE_KM)throw samePlaceAsStore();
     List<Point> candidates=source.points().stream().filter(p->p.type()==PointType.INTERMEDIATE)
         .sorted(Comparator.comparingDouble(p->haversine(customer,p)))
         .limit(CUSTOMER_CANDIDATE_POOL).toList();
@@ -45,10 +49,11 @@ public class GraphService {
       return new Graph(points,edges);
     }
 
-    Point origin=source.points().getFirst();
     List<Point> tablePoints=new ArrayList<>();tablePoints.add(customer);tablePoints.add(origin);tablePoints.addAll(candidates);
     RouteTableData table=routing.distanceTable(tablePoints);double[][] distances=table.distancesKm();
     List<CustomerConnection> ranked=new ArrayList<>();double direct=distances[1][0];
+    // pelas ruas os dois caem no mesmo ponto (distância zero): sem isso o Dijkstra só teria caminhos indo e voltando por um ponto
+    if(!table.fallback()&&Double.isFinite(direct)&&direct<=0)throw samePlaceAsStore();
     for(int index=0;index<candidates.size();index++){
       Point candidate=candidates.get(index);int tableIndex=index+2;
       double originTo=distances[1][tableIndex],toCustomer=distances[tableIndex][0],fromCustomer=distances[0][tableIndex];
@@ -81,6 +86,7 @@ public class GraphService {
     }
     return new Graph(points,edges);
   }
+  private static ApiException samePlaceAsStore(){return new ApiException(HttpStatus.BAD_REQUEST,"SAME_PLACE_AS_STORE","O cliente está no mesmo endereço da loja. Escolha outro endereço de entrega.");}
   private static List<CustomerConnection> diverseConnections(List<CustomerConnection> ranked,int amount){
     List<CustomerConnection> selected=new ArrayList<>();
     for(CustomerConnection candidate:ranked){
